@@ -1,0 +1,8 @@
+{
+  "balances": [
+    { "employeeId": "E-1001", "locationId": "L-NYC", "balanceDays": 10, "asOf": "2026-01-01T00:00:00Z" },
+    { "employeeId": "E-1001", "locationId": "L-MAD", "balanceDays": 22, "asOf": "2026-01-01T00:00:00Z" },
+    { "employeeId": "E-1002", "locationId": "L-NYC", "balanceDays": 5,  "asOf": "2026-01-01T00:00:00Z" },
+    { "employeeId": "E-1003", "locationId": "L-LON", "balanceDays": 0,  "asOf": "2026-01-01T00:00:00Z" }
+  ]
+}

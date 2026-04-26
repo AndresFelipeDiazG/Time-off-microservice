@@ -1,0 +1,145 @@
+###
+# Time-Off Microservice — REST Client demo
+# Use the VS Code REST Client extension (humao.rest-client) or any HTTP tool.
+#
+# Pre-requisites for the happy-path demo:
+#   1. Mock HCM running:  pnpm --prefix mocks/hcm-mock run start:dev   (port 4000)
+#   2. Main service running:  pnpm run start:dev                         (port 3000)
+#   3. DB seeded:  pnpm run seed                                         (inserts a balance row)
+###
+
+@baseUrl = http://localhost:3000/api/v1
+@employeeId = E-1001
+@locationId = L-NYC
+
+### Liveness probe
+GET {{baseUrl}}/health/live
+
+### Readiness probe
+GET {{baseUrl}}/health/ready
+
+### Smoke: GET an unknown request → 404 Problem Details
+GET {{baseUrl}}/requests/req_DOES_NOT_EXIST
+
+### Happy path — STEP 1 of 2: create a request (transitions to RESERVED)
+# The request stays in RESERVED until a manager approves. The relay only
+# dispatches APPROVED requests to HCM.
+# Required header: Idempotency-Key (UUID).
+# Optional: X-Employee-Id (defaults to body.employeeId).
+POST {{baseUrl}}/requests
+Idempotency-Key: 4f9d4e0e-9a7c-4b8a-9d3a-1e2c3a4b5c6d
+Content-Type: application/json
+X-Employee-Id: {{employeeId}}
+
+{
+  "employeeId": "{{employeeId}}",
+  "locationId": "{{locationId}}",
+  "startDate": "2026-05-04",
+  "endDate":   "2026-05-08",
+  "reason":    "Family vacation"
+}
+
+### Replay the same request — idempotency hit, returns the cached body
+POST {{baseUrl}}/requests
+Idempotency-Key: 4f9d4e0e-9a7c-4b8a-9d3a-1e2c3a4b5c6d
+Content-Type: application/json
+
+{
+  "employeeId": "{{employeeId}}",
+  "locationId": "{{locationId}}",
+  "startDate": "2026-05-04",
+  "endDate":   "2026-05-08",
+  "reason":    "Family vacation"
+}
+
+### Same key, different body — 409 conflict-idempotency Problem Details
+POST {{baseUrl}}/requests
+Idempotency-Key: 4f9d4e0e-9a7c-4b8a-9d3a-1e2c3a4b5c6d
+Content-Type: application/json
+
+{
+  "employeeId": "{{employeeId}}",
+  "locationId": "{{locationId}}",
+  "startDate": "2026-06-01",
+  "endDate":   "2026-06-03"
+}
+
+### Insufficient balance — 422 Problem Details (assuming seeded balance < days requested)
+POST {{baseUrl}}/requests
+Idempotency-Key: 5f9d4e0e-9a7c-4b8a-9d3a-1e2c3a4b5c6d
+Content-Type: application/json
+
+{
+  "employeeId": "{{employeeId}}",
+  "locationId": "{{locationId}}",
+  "startDate": "2026-07-01",
+  "endDate":   "2026-12-31",
+  "reason":    "long sabbatical"
+}
+
+### Invalid dimensions — 422 Problem Details
+POST {{baseUrl}}/requests
+Idempotency-Key: 6f9d4e0e-9a7c-4b8a-9d3a-1e2c3a4b5c6d
+Content-Type: application/json
+
+{
+  "employeeId": "E-DOES-NOT-EXIST",
+  "locationId": "L-MARS",
+  "startDate": "2026-05-04",
+  "endDate":   "2026-05-08"
+}
+
+### Missing Idempotency-Key — 400 Problem Details
+POST {{baseUrl}}/requests
+Content-Type: application/json
+
+{
+  "employeeId": "{{employeeId}}",
+  "locationId": "{{locationId}}",
+  "startDate": "2026-05-04",
+  "endDate":   "2026-05-08"
+}
+
+### Validation failure — 400 Problem Details (start > end)
+POST {{baseUrl}}/requests
+Idempotency-Key: 7f9d4e0e-9a7c-4b8a-9d3a-1e2c3a4b5c6d
+Content-Type: application/json
+
+{
+  "employeeId": "{{employeeId}}",
+  "locationId": "{{locationId}}",
+  "startDate": "2026-05-08",
+  "endDate":   "2026-05-04"
+}
+
+### Happy path — STEP 2 of 2: manager approves the request
+# Replace req_REPLACE_ME with the id from the create response.
+# This transitions RESERVED → APPROVED and enqueues the HCM dispatch event.
+# The OutboxRelay will pick it up within 1s, dispatch to mock HCM, and the
+# request will transition through SUBMITTED_TO_HCM → CONFIRMED.
+POST {{baseUrl}}/requests/req_REPLACE_ME/approve
+X-Manager-Id: M-1001
+
+### Get a request by ID — verify state transitions through full lifecycle
+GET {{baseUrl}}/requests/req_REPLACE_ME
+
+### Approve a request that does not exist → 404 request-not-found Problem Details
+POST {{baseUrl}}/requests/req_DOES_NOT_EXIST/approve
+X-Manager-Id: M-1001
+
+### Approve without manager header → 400 Bad Request
+POST {{baseUrl}}/requests/req_REPLACE_ME/approve
+
+### Mock HCM — peek at the seeded corpus (port 4000, separate app)
+GET http://localhost:4000/balances/E-1001/L-NYC
+
+### Mock HCM — push a webhook to the main service (signed with HMAC)
+POST http://localhost:4000/admin/simulate/balance-changed
+Content-Type: application/json
+
+{
+  "employeeId": "E-1001",
+  "locationId": "L-NYC",
+  "newBalance": 25,
+  "reason":     "ANNIVERSARY_BONUS"
+}

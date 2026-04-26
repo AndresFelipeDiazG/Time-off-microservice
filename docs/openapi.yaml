@@ -1,0 +1,474 @@
+openapi: 3.1.0
+info:
+  title: Time-Off Microservice
+  description: |
+    REST API for the Time-Off Microservice. Companion to TRD.md and ARCHITECTURE.md.
+    All write endpoints require `Idempotency-Key`. All errors follow RFC 7807.
+  version: 1.0.0
+  contact:
+    name: Engineering
+servers:
+  - url: http://localhost:3000/api/v1
+    description: Local
+  - url: https://timeoff.example.com/api/v1
+    description: Production
+
+tags:
+  - name: Requests
+    description: Time-off request lifecycle
+  - name: Balances
+    description: Balance queries
+  - name: HCM Internal
+    description: HCM-facing endpoints (HMAC-protected)
+  - name: Admin
+    description: Operational endpoints (admin role)
+  - name: Health
+    description: Liveness / readiness
+
+paths:
+
+  /requests:
+    post:
+      tags: [Requests]
+      summary: Create a time-off request
+      operationId: createRequest
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/CorrelationId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreateRequestInput' }
+      responses:
+        '201':
+          description: Created (RESERVED)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TimeOffRequest' }
+        '400': { $ref: '#/components/responses/Problem' }
+        '401': { $ref: '#/components/responses/Problem' }
+        '409': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
+        '503': { $ref: '#/components/responses/Problem' }
+      security:
+        - bearerAuth: []
+
+  /requests/{id}:
+    get:
+      tags: [Requests]
+      summary: Get request + history
+      operationId: getRequest
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TimeOffRequest' }
+        '404': { $ref: '#/components/responses/Problem' }
+      security:
+        - bearerAuth: []
+
+  /requests/{id}/approve:
+    post:
+      tags: [Requests]
+      summary: Manager approves request
+      operationId: approveRequest
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TimeOffRequest' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '409': { $ref: '#/components/responses/Problem' }
+      security:
+        - bearerAuth: []
+
+  /requests/{id}/reject:
+    post:
+      tags: [Requests]
+      summary: Manager rejects request
+      operationId: rejectRequest
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [reason]
+              properties:
+                reason: { type: string, minLength: 1, maxLength: 500 }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TimeOffRequest' }
+      security:
+        - bearerAuth: []
+
+  /requests/{id}/cancel:
+    post:
+      tags: [Requests]
+      summary: Employee cancels request
+      operationId: cancelRequest
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [reason]
+              properties:
+                reason: { type: string, minLength: 1, maxLength: 500 }
+      responses:
+        '200':
+          description: OK (terminal CANCELLED if pre-CONFIRMED, or PENDING-cancel saga)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TimeOffRequest' }
+      security:
+        - bearerAuth: []
+
+  /employees/{employeeId}/balances:
+    get:
+      tags: [Balances]
+      summary: Balances for an employee (optionally filtered by location)
+      operationId: getBalances
+      parameters:
+        - in: path
+          name: employeeId
+          required: true
+          schema: { type: string }
+        - in: query
+          name: locationId
+          schema: { type: string }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/Balance' }
+      security:
+        - bearerAuth: []
+
+  /employees/{employeeId}/requests:
+    get:
+      tags: [Requests]
+      summary: List employee's requests
+      operationId: listEmployeeRequests
+      parameters:
+        - in: path
+          name: employeeId
+          required: true
+          schema: { type: string }
+        - in: query
+          name: status
+          schema:
+            type: string
+            enum: [DRAFT, PENDING_HCM, RESERVED, APPROVED, SUBMITTED_TO_HCM, CONFIRMED, REJECTED, CANCELLED, FAILED]
+        - in: query
+          name: cursor
+          schema: { type: string }
+        - in: query
+          name: limit
+          schema: { type: integer, minimum: 1, maximum: 100, default: 50 }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RequestPage' }
+      security:
+        - bearerAuth: []
+
+  /internal/hcm/webhooks/balance-changed:
+    post:
+      tags: [HCM Internal]
+      summary: Real-time balance push from HCM
+      operationId: hcmBalanceChangedWebhook
+      parameters:
+        - in: header
+          name: X-HCM-Signature
+          required: true
+          schema: { type: string, pattern: '^sha256=[a-f0-9]{64}$' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/HcmBalanceChangedEvent' }
+      responses:
+        '200': { description: Acknowledged (idempotent) }
+        '401': { $ref: '#/components/responses/Problem' }
+      security:
+        - hmacWebhook: []
+
+  /internal/hcm/sync/batch:
+    post:
+      tags: [HCM Internal]
+      summary: Full corpus push from HCM
+      operationId: hcmBatchSync
+      parameters:
+        - in: header
+          name: X-HCM-Signature
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/HcmBatchPayload' }
+      responses:
+        '200':
+          description: OK + drift report id
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  driftReportId: { type: integer }
+      security:
+        - hmacWebhook: []
+
+  /admin/reconcile:
+    post:
+      tags: [Admin]
+      summary: Trigger reconciliation
+      operationId: reconcile
+      responses:
+        '202':
+          description: Accepted
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  driftReportId: { type: integer }
+      security:
+        - bearerAuth: []
+
+  /admin/drift-reports:
+    get:
+      tags: [Admin]
+      summary: List drift reports
+      operationId: listDriftReports
+      parameters:
+        - in: query
+          name: cursor
+          schema: { type: integer }
+        - in: query
+          name: limit
+          schema: { type: integer, minimum: 1, maximum: 100, default: 50 }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/DriftReport' }
+                  nextCursor: { type: integer, nullable: true }
+      security:
+        - bearerAuth: []
+
+  /health/live:
+    get:
+      tags: [Health]
+      summary: Liveness probe
+      operationId: healthLive
+      responses:
+        '200': { description: Alive }
+      security: []
+
+  /health/ready:
+    get:
+      tags: [Health]
+      summary: Readiness probe
+      operationId: healthReady
+      responses:
+        '200': { description: Ready }
+        '503': { description: Not ready }
+      security: []
+
+components:
+  parameters:
+    IdempotencyKey:
+      in: header
+      name: Idempotency-Key
+      required: true
+      schema:
+        type: string
+        format: uuid
+    CorrelationId:
+      in: header
+      name: X-Correlation-Id
+      required: false
+      schema: { type: string }
+    RequestId:
+      in: path
+      name: id
+      required: true
+      schema: { type: string }
+
+  responses:
+    Problem:
+      description: RFC 7807 Problem Details
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/ProblemDetails' }
+
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+    hmacWebhook:
+      type: apiKey
+      in: header
+      name: X-HCM-Signature
+
+  schemas:
+
+    CreateRequestInput:
+      type: object
+      required: [employeeId, locationId, startDate, endDate]
+      properties:
+        employeeId: { type: string, minLength: 1 }
+        locationId: { type: string, minLength: 1 }
+        startDate:  { type: string, format: date }
+        endDate:    { type: string, format: date }
+        reason:     { type: string, maxLength: 500 }
+
+    TimeOffRequest:
+      type: object
+      required: [id, status, employeeId, locationId, startDate, endDate, daysRequested, createdAt, stateHistory]
+      properties:
+        id:            { type: string }
+        status:
+          type: string
+          enum: [DRAFT, PENDING_HCM, RESERVED, APPROVED, SUBMITTED_TO_HCM, CONFIRMED, REJECTED, CANCELLED, FAILED]
+        employeeId:    { type: string }
+        locationId:    { type: string }
+        startDate:     { type: string, format: date }
+        endDate:       { type: string, format: date }
+        daysRequested: { type: number }
+        reason:        { type: string }
+        hcmTxRef:      { type: string, nullable: true }
+        manualReview:  { type: boolean }
+        createdAt:     { type: string, format: date-time }
+        updatedAt:     { type: string, format: date-time }
+        stateHistory:
+          type: array
+          items: { $ref: '#/components/schemas/StateTransition' }
+
+    StateTransition:
+      type: object
+      required: [to, at, actor]
+      properties:
+        from:   { type: string, nullable: true }
+        to:     { type: string }
+        at:     { type: string, format: date-time }
+        actor:  { type: string }
+        reason: { type: string, nullable: true }
+
+    Balance:
+      type: object
+      required: [employeeId, locationId, hcmBalance, activeReservations, available, lastSyncAt, stale]
+      properties:
+        employeeId:         { type: string }
+        locationId:         { type: string }
+        hcmBalance:         { type: number }
+        activeReservations: { type: number }
+        available:          { type: number }
+        lastSyncAt:         { type: string, format: date-time }
+        stale:              { type: boolean }
+
+    RequestPage:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/TimeOffRequest' }
+        nextCursor: { type: string, nullable: true }
+
+    HcmBalanceChangedEvent:
+      type: object
+      required: [eventId, employeeId, locationId, newBalance, reason, timestamp]
+      properties:
+        eventId:    { type: string, format: uuid }
+        employeeId: { type: string }
+        locationId: { type: string }
+        newBalance: { type: number }
+        reason:     { type: string, enum: [ANNIVERSARY_BONUS, YEAR_REFRESH, MANUAL_ADJUSTMENT, ACCRUAL, CORRECTION] }
+        timestamp:  { type: string, format: date-time }
+
+    HcmBatchPayload:
+      type: object
+      required: [batchId, generatedAt, balances]
+      properties:
+        batchId:     { type: string }
+        generatedAt: { type: string, format: date-time }
+        balances:
+          type: array
+          items:
+            type: object
+            required: [employeeId, locationId, balanceDays, asOf]
+            properties:
+              employeeId:  { type: string }
+              locationId:  { type: string }
+              balanceDays: { type: number }
+              asOf:        { type: string, format: date-time }
+
+    DriftReport:
+      type: object
+      required: [id, triggeredAt, triggeredBy, totalRows, driftedRows, manualReview]
+      properties:
+        id:           { type: integer }
+        triggeredAt:  { type: string, format: date-time }
+        triggeredBy:  { type: string, enum: [cron, manual, batch-receive] }
+        totalRows:    { type: integer }
+        driftedRows:  { type: integer }
+        manualReview: { type: boolean }
+        drifts:
+          type: array
+          items:
+            type: object
+            properties:
+              employeeId:    { type: string }
+              locationId:    { type: string }
+              localBalance:  { type: number }
+              hcmBalance:    { type: number }
+              delta:         { type: number }
+
+    ProblemDetails:
+      type: object
+      required: [type, title, status]
+      properties:
+        type:          { type: string, format: uri }
+        title:         { type: string }
+        status:        { type: integer }
+        detail:        { type: string }
+        instance:      { type: string }
+        correlationId: { type: string }
+        extensions:
+          type: object
+          additionalProperties: true
